@@ -1,0 +1,65 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "huntingApiUrl": { "type": "String", "defaultValue": "https://graph.microsoft.com/v1.0/security/runHuntingQuery" },
+    "remediationApiUrl": { "type": "String", "defaultValue": "https://graph.microsoft.com/beta/security/collaboration/analyzedEmails/remediate" },
+    "approvalChannelId": { "type": "String", "defaultValue": "<SOC_APPROVAL_CHANNEL_ID>" }
+  },
+  "triggers": {
+    "When_High_Risk_Email_Confirmed": {
+      "type": "Request",
+      "kind": "Http",
+      "inputs": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "senderDomain": { "type": "string" },
+            "attachmentHashes": { "type": "array" },
+            "urlDomains": { "type": "array" }
+          }
+        }
+      }
+    }
+  },
+  "actions": {
+    "Execute_Campaign_Hunt": {
+      "type": "Http",
+      "inputs": {
+        "method": "POST",
+        "uri": "@parameters('huntingApiUrl')",
+        "body": {
+          "query": "<PARAMETERIZED_KQL_CAMPAIGN_HUNT_QUERY>"
+        },
+        "authentication": {
+          "type": "ManagedServiceIdentity",
+          "audience": "https://graph.microsoft.com"
+        }
+      }
+    },
+    "Request_Analyst_Approval": {
+      "type": "Compose",
+      "runAfter": { "Execute_Campaign_Hunt": ["Succeeded"] },
+      "inputs": {
+        "targetChannel": "@parameters('approvalChannelId')",
+        "instruction": "Post Adaptive Card with matched message count and wait for human approval state."
+      }
+    },
+    "Soft_Delete_Approved_Messages": {
+      "type": "Http",
+      "runAfter": { "Request_Analyst_Approval": ["Succeeded"] },
+      "inputs": {
+        "method": "POST",
+        "uri": "@parameters('remediationApiUrl')",
+        "body": {
+          "action": "softDelete",
+          "analyzedEmails": "@body('Execute_Campaign_Hunt')?['results']"
+        },
+        "authentication": {
+          "type": "ManagedServiceIdentity",
+          "audience": "https://graph.microsoft.com"
+        }
+      }
+    }
+  }
+}

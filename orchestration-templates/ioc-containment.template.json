@@ -1,0 +1,53 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "functionBaseUrl": { "type": "String", "defaultValue": "<FUNCTION_APP_BASE_URL>" },
+    "edrIndicatorEndpoint": { "type": "String", "defaultValue": "<EDR_INDICATOR_IMPORT_URL>" }
+  },
+  "triggers": {
+    "When_IOC_Payload_Received": {
+      "type": "Request",
+      "kind": "Http",
+      "inputs": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "domains": { "type": "array" },
+            "ips": { "type": "array" },
+            "sha256": { "type": "array" },
+            "urls": { "type": "array" }
+          }
+        }
+      }
+    }
+  },
+  "actions": {
+    "Enrich_IOCs": {
+      "type": "Http",
+      "inputs": {
+        "method": "POST",
+        "uri": "@{parameters('functionBaseUrl')}/api/enrich",
+        "body": "@triggerBody()"
+      }
+    },
+    "Filter_Malicious_Indicators": {
+      "type": "Query",
+      "runAfter": { "Enrich_IOCs": ["Succeeded"] },
+      "inputs": {
+        "from": "@coalesce(body('Enrich_IOCs')?['enriched_iocs'], json('[]'))",
+        "where": "@equals(item()?['verdict'], 'malicious')"
+      }
+    },
+    "Push_Block_Indicators_To_EDR": {
+      "type": "Http",
+      "runAfter": { "Filter_Malicious_Indicators": ["Succeeded"] },
+      "inputs": {
+        "method": "POST",
+        "uri": "@parameters('edrIndicatorEndpoint')",
+        "body": { "indicators": "@body('Filter_Malicious_Indicators')" },
+        "authentication": { "type": "ManagedServiceIdentity" }
+      }
+    }
+  }
+}

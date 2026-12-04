@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Local Azure Functions settings & emulator state
+local.settings.json
+appsettings.json
+__azurite_db*__.json
+__blobstorage__/
+__queuestorage__/
+.python_packages/
+
+# Environment & IDE
+.env
+.env.*
+
+.DS_Store
+Thumbs.db

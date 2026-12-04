@@ -1,0 +1,90 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "sharedMailboxAddress": { "type": "String", "defaultValue": "<REPORTED_PHISH_MAILBOX>" },
+    "functionBaseUrl": { "type": "String", "defaultValue": "<FUNCTION_APP_BASE_URL>" },
+    "llmEndpointUrl": { "type": "String", "defaultValue": "<LLM_ENDPOINT_URL>" },
+    "sandboxEndpointUrl": { "type": "String", "defaultValue": "<SANDBOX_ENDPOINT_URL>" }
+  },
+  "triggers": {
+    "When_Reported_Email_Arrives": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": { "connection": { "referenceName": "<MAILBOX_CONNECTION>" } },
+        "method": "get",
+        "path": "/v2/SharedMailbox/Mail/OnNewEmail",
+        "queries": { "mailboxAddress": "@parameters('sharedMailboxAddress')", "includeAttachments": true }
+      }
+    }
+  },
+  "actions": {
+    "Parse_And_Redact_Email": {
+      "type": "Http",
+      "inputs": {
+        "method": "POST",
+        "uri": "@{parameters('functionBaseUrl')}/api/triage",
+        "body": { "file_content": "@{triggerBody()?['attachments']?[0]?['contentBytes']}" }
+      }
+    },
+    "Parallel_Enrichment_FanOut": {
+      "type": "Scope",
+      "runAfter": { "Parse_And_Redact_Email": ["Succeeded"] },
+      "actions": {
+        "Run_LLM_Email_Classification": {
+          "type": "Http",
+          "inputs": {
+            "method": "POST",
+            "uri": "@parameters('llmEndpointUrl')",
+            "body": {
+              "subject": "@body('Parse_And_Redact_Email')?['subject']",
+              "redacted_body": "@body('Parse_And_Redact_Email')?['redacted_body_text']",
+              "header_analysis": "@body('Parse_And_Redact_Email')?['header_analysis']"
+            }
+          }
+        },
+        "Run_Threat_Intel_Enrichment": {
+          "type": "Http",
+          "inputs": {
+            "method": "POST",
+            "uri": "@{parameters('functionBaseUrl')}/api/enrich",
+            "body": {
+              "domains": "@body('Parse_And_Redact_Email')?['domains']",
+              "urls": "@body('Parse_And_Redact_Email')?['urls']",
+              "ips": "@body('Parse_And_Redact_Email')?['public_ips']"
+            }
+          }
+        },
+        "Submit_To_Sandbox": {
+          "type": "Http",
+          "inputs": {
+            "method": "POST",
+            "uri": "@parameters('sandboxEndpointUrl')",
+            "body": { "attachments": "@body('Parse_And_Redact_Email')?['attachments']" }
+          }
+        }
+      }
+    },
+    "Compute_Final_Decision": {
+      "type": "Http",
+      "runAfter": { "Parallel_Enrichment_FanOut": ["Succeeded"] },
+      "inputs": {
+        "method": "POST",
+        "uri": "@{parameters('functionBaseUrl')}/api/score",
+        "body": {
+          "header": "@body('Parse_And_Redact_Email')?['header_analysis']",
+          "threat_intel": "@body('Run_Threat_Intel_Enrichment')",
+          "llm_triage": "@body('Run_LLM_Email_Classification')",
+          "sandbox": "@body('Submit_To_Sandbox')"
+        }
+      }
+    },
+    "Persist_Audit_And_Notify": {
+      "type": "Compose",
+      "runAfter": { "Compute_Final_Decision": ["Succeeded"] },
+      "inputs": {
+        "summary": "Persist case JSON to <AUDIT_STORE> and notify <SOC_CHANNEL_ID> based on final_verdict."
+      }
+    }
+  }
+}
